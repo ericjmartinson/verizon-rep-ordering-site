@@ -6,15 +6,38 @@ import { OrderValidationError } from "@/lib/validate-order";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function clientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() || "unknown";
-  return request.headers.get("x-real-ip")?.trim() || "unknown";
+const GLOBAL_BURST_LIMIT = 20;
+
+function validIp(value: string): string | null {
+  const ip = value.trim();
+  if (!ip || ip.length > 64) return null;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) || ip.includes(":")) return ip;
+  return null;
+}
+
+function rightmostIp(header: string | null): string | null {
+  if (!header) return null;
+  const parts = header.split(",").map((part) => part.trim()).filter(Boolean);
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const ip = validIp(parts[index] ?? "");
+    if (ip) return ip;
+  }
+  return null;
+}
+
+function trustedClientIp(request: Request): string | null {
+  return (
+    rightmostIp(request.headers.get("x-vercel-forwarded-for")) ||
+    validIp(request.headers.get("x-real-ip") ?? "") ||
+    rightmostIp(request.headers.get("x-forwarded-for"))
+  );
 }
 
 export async function POST(request: Request) {
   try {
-    await assertSubmissionRateLimit(clientIp(request));
+    const ip = trustedClientIp(request);
+    if (ip) await assertSubmissionRateLimit(ip);
+    else await assertSubmissionRateLimit("global", GLOBAL_BURST_LIMIT);
     const body = await request.json();
     const confirmation = await submitOrder(body);
     return NextResponse.json(confirmation, {

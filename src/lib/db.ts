@@ -185,8 +185,8 @@ export class RateLimitError extends Error {
   }
 }
 
-export async function assertSubmissionRateLimit(ip: string): Promise<void> {
-  const key = (ip || "unknown").trim().slice(0, 128) || "unknown";
+export async function assertSubmissionRateLimit(ip: string, limit = RATE_LIMIT): Promise<void> {
+  const key = (ip || "global").trim().slice(0, 128) || "global";
   const now = Date.now();
   const since = now - RATE_WINDOW_MS;
 
@@ -200,7 +200,7 @@ export async function assertSubmissionRateLimit(ip: string): Promise<void> {
         `SELECT COUNT(*)::int AS count FROM submission_hits WHERE ip = $1 AND created_at >= $2`,
         [key, new Date(since)],
       );
-      if (Number(count.rows[0]?.count ?? 0) >= RATE_LIMIT) {
+      if (Number(count.rows[0]?.count ?? 0) >= limit) {
         limited = true;
       } else {
         await client.query(`INSERT INTO submission_hits (ip, created_at) VALUES ($1, NOW())`, [key]);
@@ -222,7 +222,7 @@ export async function assertSubmissionRateLimit(ip: string): Promise<void> {
     const row = db
       .prepare(`SELECT COUNT(*) AS count FROM submission_hits WHERE ip = ? AND created_at >= ?`)
       .get(key, since) as { count: number };
-    if (Number(row.count) >= RATE_LIMIT) return true;
+    if (Number(row.count) >= limit) return true;
     db.prepare(`INSERT INTO submission_hits (ip, created_at) VALUES (?, ?)`).run(key, now);
     return false;
   })();
@@ -365,47 +365,6 @@ export async function updateWebhookStatus(
       `UPDATE orders SET webhook_status = ?, webhook_error = ?, payload_json = ? WHERE request_id = ?`,
     )
     .run(status, error, JSON.stringify(payload), requestId);
-}
-
-export type LatestWebhookDiagnostic = {
-  requestId: string;
-  webhookStatus: "sent" | "failed";
-  webhookError: string | null;
-};
-
-function publicWebhookError(error: string | null): string | null {
-  if (!error) return null;
-  if (/https?:\/\//i.test(error) || /[?&]secret=/i.test(error)) {
-    return "Webhook delivery failed.";
-  }
-  return error.slice(0, 240);
-}
-
-export async function findLatestWebhookDiagnostic(): Promise<LatestWebhookDiagnostic | null> {
-  const row = usingPostgres()
-    ? (
-        await getPool().query(
-          `SELECT request_id, webhook_status, webhook_error
-           FROM orders ORDER BY created_at DESC, id DESC LIMIT 1`,
-        )
-      ).rows[0]
-    : (await getSqlite())
-        .prepare(
-          `SELECT request_id, webhook_status, webhook_error
-           FROM orders ORDER BY created_at DESC, id DESC LIMIT 1`,
-        )
-        .get();
-  if (!row) return null;
-  const record = row as {
-    request_id: string;
-    webhook_status: string;
-    webhook_error: string | null;
-  };
-  return {
-    requestId: record.request_id,
-    webhookStatus: record.webhook_status === "sent" ? "sent" : "failed",
-    webhookError: publicWebhookError(record.webhook_error),
-  };
 }
 
 export async function countOrders(): Promise<number> {

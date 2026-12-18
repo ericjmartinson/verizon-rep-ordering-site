@@ -74,10 +74,7 @@ async function postWebhook(payload: Record<string, unknown>): Promise<{
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     return { status: "failed", error: "Webhook URL must be http or https." };
   }
-  if (secret) parsed.searchParams.set("secret", secret);
-
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (secret) headers["X-Portal-Secret"] = secret;
   const outbound = secret ? { ...payload, secret } : payload;
 
   const controller = new AbortController();

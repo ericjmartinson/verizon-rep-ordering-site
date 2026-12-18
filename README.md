@@ -24,7 +24,7 @@ When `DATABASE_URL` is set, the same app stores orders in Postgres instead. That
 | Name | Required | Purpose |
 |---|---|---|
 | `AGENT_PORTAL_WEBHOOK_URL` | No | Overrides the default Apps Script endpoint. |
-| `AGENT_PORTAL_WEBHOOK_SECRET` | No | Shared with the Apps Script property `PORTAL_WEBHOOK_SECRET`. Sent as `X-Portal-Secret`, as JSON field `secret`, and as `?secret=`. |
+| `AGENT_PORTAL_WEBHOOK_SECRET` | No | Shared with the Apps Script property `PORTAL_WEBHOOK_SECRET`. Sent only as the JSON field `secret`. |
 | `DATABASE_URL` | Published hosting | Postgres connection string supplied by the host. |
 | `SQLITE_PATH` | No | Override the local SQLite file path. |
 
@@ -218,7 +218,7 @@ Google Apps Script web apps often cannot read custom request headers. If `X-Port
 
 `https://script.google.com/macros/s/DEPLOYMENT_ID/exec?secret=YOUR_SECRET`
 
-The ordering site sends the secret as `X-Portal-Secret`, as JSON field `secret`, and as the `secret` query parameter whenever `AGENT_PORTAL_WEBHOOK_SECRET` is set. The snippet above removes `secret` from the payload before writing the sheet.
+The ordering site sends the secret only as the JSON field `secret` whenever `AGENT_PORTAL_WEBHOOK_SECRET` is set. The snippet above checks `payload.secret` and removes it before writing the sheet.
 
 ## Production build
 
