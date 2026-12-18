@@ -1,6 +1,8 @@
 # twenty7 Tech Verizon Rep Ordering Site
 
-Public ordering site for Verizon reps. Reps pick free and/or paid routers in one flow, optionally choose their twenty7 Tech agent, enter customer and shipping details, and submit an order request.
+Public ordering site for Verizon reps. Reps pick Primary FWA and/or Backup/Nonstandard routers in one flow, optionally choose their twenty7 Tech agent, enter customer and shipping details, and submit an order request.
+
+Primary FWA devices are the $0 catalog. Backup/Nonstandard devices are quoted at the backup price, or the primary price when no backup price exists. The saved order and webhook still use `tier` values `free` and `paid`. Final pricing is confirmed by twenty7 Tech when the order is processed.
 
 The site is a single public ordering flow for Verizon reps. Internal agent tools stay in the existing agent portal.
 

@@ -227,6 +227,11 @@ textarea:focus {
   font-weight: 700;
 }
 
+.tag {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .badge {
   background: #f3f5f8;
   color: #334155;

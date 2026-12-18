@@ -1,4 +1,4 @@
-import { getRouter, unitPriceFor, type PricingScenario } from "./catalog";
+import { getRouter, quotedPrice, type PricingScenario } from "./catalog";
 import type { OrderKind, OrderSubmitInput, PricedItem, ShippingOption } from "./order-types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -50,8 +50,6 @@ export function parseOrderInput(body: unknown): OrderSubmitInput {
     throw new OrderValidationError("Idempotency token is invalid.");
   }
 
-  const pricingScenario: PricingScenario =
-    raw.pricingScenario === "Backup" ? "Backup" : "Primary";
   const recommendRouter = Boolean(raw.recommendRouter);
   const shippingOption: ShippingOption =
     raw.shippingOption === "OVERNIGHT" ? "OVERNIGHT" : "FREE";
@@ -78,7 +76,6 @@ export function parseOrderInput(body: unknown): OrderSubmitInput {
 
   const parsed: OrderSubmitInput = {
     idempotencyKey,
-    pricingScenario,
     recommendRouter,
     items,
     agentSelection: clean(raw.agentSelection, 80) || "Not sure / Any available agent",
@@ -121,6 +118,7 @@ export function priceOrder(input: OrderSubmitInput): {
   shippingCost: number;
   orderKind: OrderKind;
   hasPaid: boolean;
+  pricingScenario: PricingScenario;
 } {
   if (input.items.length === 0 && !input.recommendRouter) {
     throw new OrderValidationError(
@@ -145,22 +143,17 @@ export function priceOrder(input: OrderSubmitInput): {
     }
     const router = getRouter(id);
     if (!router) throw new OrderValidationError("One of the selected routers is not available.");
-    const unitPrice = unitPriceFor(router, input.pricingScenario);
-    if (unitPrice === null) {
-      throw new OrderValidationError(
-        `${router.displayName} is available for Primary Internet only. Switch the pricing toggle or remove it.`,
-      );
-    }
+    const quote = quotedPrice(router);
     items.push({
       id: router.id,
       model: router.model,
       manufacturer: router.manufacturer,
       displayName: router.displayName,
       tier: router.tier,
-      pricingScenario: router.tier === "paid" ? input.pricingScenario : null,
+      pricingScenario: quote.pricingScenario,
       quantity,
-      unitPrice,
-      lineTotal: unitPrice * quantity,
+      unitPrice: quote.unitPrice,
+      lineTotal: quote.unitPrice * quantity,
     });
   }
 
@@ -168,13 +161,16 @@ export function priceOrder(input: OrderSubmitInput): {
   const hasPaid = items.some((item) => item.tier === "paid");
   if (hasPaid && !input.customer.email) {
     throw new OrderValidationError(
-      "Customer email is required when paid routers are included so twenty7 Tech can send the invoice.",
+      "Customer email is required when Backup/Nonstandard devices are included so twenty7 Tech can send the invoice.",
     );
   }
 
   const hardwareSubtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
   const shippingCost = input.shippingOption === "OVERNIGHT" ? 40 : 0;
   const orderKind: OrderKind = hasFree && hasPaid ? "MIXED" : hasPaid ? "PAID" : "FREE";
+  const pricingScenario: PricingScenario = items.some((item) => item.pricingScenario === "Backup")
+    ? "Backup"
+    : "Primary";
 
-  return { items, hardwareSubtotal, shippingCost, orderKind, hasPaid };
+  return { items, hardwareSubtotal, shippingCost, orderKind, hasPaid, pricingScenario };
 }

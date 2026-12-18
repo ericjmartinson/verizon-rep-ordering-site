@@ -294,7 +294,7 @@ export const CATALOG: CatalogRouter[] = [
     model: "BR1 5G RC",
     displayName: "Peplink BR1 5G RC",
     category: "5G router",
-    badges: ["5G", "Primary only"],
+    badges: ["5G", "Primary price"],
     tier: "paid",
     msrp: 549,
     primaryPrice: 285,
@@ -464,13 +464,18 @@ export function getRouter(id: string): CatalogRouter | undefined {
   return CATALOG_BY_ID.get(id);
 }
 
-export function unitPriceFor(
-  router: CatalogRouter,
-  scenario: PricingScenario,
-): number | null {
-  if (router.tier === "free") return 0;
-  if (scenario === "Backup") return router.backupPrice;
-  return router.primaryPrice;
+/** Quoted price for the ordering site. Free devices are $0. Paid devices use the backup price, or the primary price when no backup price exists. */
+export function quotedPrice(router: CatalogRouter): {
+  unitPrice: number;
+  pricingScenario: PricingScenario | null;
+} {
+  if (router.tier === "free") {
+    return { unitPrice: 0, pricingScenario: null };
+  }
+  if (router.backupPrice !== null) {
+    return { unitPrice: router.backupPrice, pricingScenario: "Backup" };
+  }
+  return { unitPrice: router.primaryPrice, pricingScenario: "Primary" };
 }
 
 export function formatMoney(amount: number): string {

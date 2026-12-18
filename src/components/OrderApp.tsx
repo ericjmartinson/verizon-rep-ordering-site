@@ -10,17 +10,23 @@ import {
   CATALOG,
   MANUFACTURERS,
   formatMoney,
-  unitPriceFor,
+  quotedPrice,
   type CatalogRouter,
-  type PricingScenario,
 } from "@/lib/catalog";
 import type { PublicOrderConfirmation, ShippingOption } from "@/lib/order-types";
 
 type CartLine = { id: string; quantity: number };
-type TierFilter = "all" | "free" | "paid";
+type TierFilter = "free" | "paid";
 
 const NEXT_STEPS =
   "Your order request has been sent to twenty7 Tech. Your agent will confirm the order and send you the device details.";
+
+const PRICING_NOTE =
+  "Final pricing is confirmed by twenty7 Tech when processing the order.";
+
+function catalogLabel(tier: "free" | "paid"): string {
+  return tier === "free" ? "Primary FWA" : "Backup/Nonstandard";
+}
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -54,10 +60,9 @@ function emptyForm() {
 }
 
 export function OrderApp() {
-  const [tier, setTier] = useState<TierFilter>("all");
+  const [tier, setTier] = useState<TierFilter>("free");
   const [manufacturer, setManufacturer] = useState("all");
   const [query, setQuery] = useState("");
-  const [scenario, setScenario] = useState<PricingScenario>("Primary");
   const [recommendRouter, setRecommendRouter] = useState(false);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [form, setForm] = useState(emptyForm);
@@ -69,7 +74,7 @@ export function OrderApp() {
   const visibleRouters = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return CATALOG.filter((router) => {
-      if (tier !== "all" && router.tier !== tier) return false;
+      if (router.tier !== tier) return false;
       if (manufacturer !== "all" && router.manufacturer !== manufacturer) return false;
       if (!needle) return true;
       const haystack = [
@@ -90,20 +95,19 @@ export function OrderApp() {
       .map((line) => {
         const router = CATALOG.find((entry) => entry.id === line.id);
         if (!router) return null;
-        const unitPrice = unitPriceFor(router, scenario);
+        const unitPrice = quotedPrice(router).unitPrice;
         return { line, router, unitPrice };
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  }, [cart, scenario]);
+  }, [cart]);
 
-  const hardwareSubtotal = cartDetails.reduce((sum, entry) => {
-    if (entry.unitPrice === null) return sum;
-    return sum + entry.unitPrice * entry.line.quantity;
-  }, 0);
+  const hardwareSubtotal = cartDetails.reduce(
+    (sum, entry) => sum + entry.unitPrice * entry.line.quantity,
+    0,
+  );
   const shippingCost = form.shippingOption === "OVERNIGHT" ? 40 : 0;
   const orderTotal = hardwareSubtotal + shippingCost;
   const hasPaid = cartDetails.some((entry) => entry.router.tier === "paid");
-  const unavailableBackup = cartDetails.some((entry) => entry.unitPrice === null);
 
   function updateForm<K extends keyof ReturnType<typeof emptyForm>>(
     key: K,
@@ -113,8 +117,6 @@ export function OrderApp() {
   }
 
   function addRouter(router: CatalogRouter) {
-    const price = unitPriceFor(router, scenario);
-    if (price === null) return;
     setCart((current) => {
       const existing = current.find((line) => line.id === router.id);
       if (!existing) return [...current, { id: router.id, quantity: 1 }];
@@ -139,8 +141,7 @@ export function OrderApp() {
     setCart([]);
     setRecommendRouter(false);
     setForm(emptyForm());
-    setScenario("Primary");
-    setTier("all");
+    setTier("free");
     setManufacturer("all");
     setQuery("");
     setError("");
@@ -161,10 +162,6 @@ export function OrderApp() {
 
   async function submitOrder() {
     setError("");
-    if (unavailableBackup) {
-      reportError("Remove routers that are not offered for Backup / Failover, or switch back to Primary Internet.");
-      return;
-    }
     if (cart.length === 0 && !recommendRouter) {
       reportError("Add at least one router, or choose “Not sure — recommend a router.”");
       return;
@@ -182,7 +179,10 @@ export function OrderApp() {
       return;
     }
     if (hasPaid && !form.customerEmail.trim()) {
-      reportError("Customer email is required when paid routers are included so twenty7 Tech can send the invoice.", "customer-email");
+      reportError(
+        "Customer email is required when Backup/Nonstandard devices are included so twenty7 Tech can send the invoice.",
+        "customer-email",
+      );
       return;
     }
     if (!form.firstName.trim()) {
@@ -220,7 +220,6 @@ export function OrderApp() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           idempotencyKey,
-          pricingScenario: scenario,
           recommendRouter,
           items: cart,
           agentSelection: form.agentSelection,
@@ -291,12 +290,14 @@ export function OrderApp() {
                   <strong>
                     {item.quantity} × {item.displayName}
                   </strong>{" "}
-                  <span className={`tag ${item.tier}`}>{item.tier === "free" ? "Free" : "Paid"}</span>
+                  <span className={`tag ${item.tier}`}>{catalogLabel(item.tier)}</span>
                 </div>
                 <div className="meta">
                   {item.manufacturer}
-                  {item.pricingScenario ? ` · ${item.pricingScenario}` : ""} ·{" "}
-                  {formatMoney(item.lineTotal)}
+                  {item.tier === "paid" && item.pricingScenario === "Primary"
+                    ? " · Primary price"
+                    : ""}{" "}
+                  · {formatMoney(item.lineTotal)}
                 </div>
               </div>
             ))}
@@ -338,7 +339,7 @@ export function OrderApp() {
   return (
     <main className="page">
       <header className="hero">
-        <p className="eyebrow">Verizon reps · Free and paid routers</p>
+        <p className="eyebrow">Verizon reps · Primary FWA and Backup/Nonstandard</p>
         <h1>twenty7 Tech</h1>
         <p>
           Choose the router or routers your customer needs, add shipping details, and send the
@@ -351,16 +352,15 @@ export function OrderApp() {
           <section className="card">
             <h2>1. Choose routers</h2>
             <p className="lede">
-              Filter by free or paid hardware, search by model, or ask twenty7 Tech to recommend a
-              router if you are not sure.
+              Choose Primary FWA or Backup/Nonstandard, search by model, or ask twenty7 Tech to
+              recommend a router if you are not sure.
             </p>
             <div className="toolbar">
               <div className="tabs" role="tablist" aria-label="Router type">
                 {(
                   [
-                    ["all", "All Routers"],
-                    ["free", "Free Routers ($0)"],
-                    ["paid", "Paid Routers"],
+                    ["free", "Primary FWA"],
+                    ["paid", "Backup/Nonstandard"],
                   ] as const
                 ).map(([value, label]) => (
                   <button
@@ -393,40 +393,20 @@ export function OrderApp() {
                   ))}
                 </select>
               </div>
-              {tier !== "free" ? (
-                <div>
-                  <p className="hint" style={{ marginBottom: 8 }}>
-                    Paid router pricing depends on how the customer will use the Verizon line.
-                  </p>
-                  <div className="scenario">
-                    <button
-                      className={`chip ${scenario === "Primary" ? "active" : ""}`}
-                      type="button"
-                      onClick={() => setScenario("Primary")}
-                    >
-                      Primary Internet
-                    </button>
-                    <button
-                      className={`chip ${scenario === "Backup" ? "active" : ""}`}
-                      type="button"
-                      onClick={() => setScenario("Backup")}
-                    >
-                      Backup / Failover
-                    </button>
-                  </div>
-                </div>
+              {tier === "paid" ? (
+                <p className="hint">
+                  Backup prices are shown for these devices. If a device has no backup price, its
+                  primary price is shown instead. {PRICING_NOTE}
+                </p>
               ) : null}
             </div>
 
             <div className="router-grid">
               {visibleRouters.map((router) => {
-                const price = unitPriceFor(router, scenario);
-                const unavailable = price === null;
+                const quote = quotedPrice(router);
+                const primaryFallback = router.tier === "paid" && router.backupPrice === null;
                 return (
-                  <article
-                    className={`router ${unavailable ? "unavailable" : ""}`}
-                    key={router.id}
-                  >
+                  <article className="router" key={router.id}>
                     <div className="router-top">
                       <div>
                         <h3>{router.displayName}</h3>
@@ -434,9 +414,7 @@ export function OrderApp() {
                           {router.manufacturer} · {router.category}
                         </div>
                       </div>
-                      <span className={`tag ${router.tier}`}>
-                        {router.tier === "free" ? "Free" : "Paid"}
-                      </span>
+                      <span className={`tag ${router.tier}`}>{catalogLabel(router.tier)}</span>
                     </div>
                     <div className="badges">
                       {router.badges.map((badge) => (
@@ -449,22 +427,13 @@ export function OrderApp() {
                       {router.msrp !== null ? (
                         <div className="msrp">MSRP {formatMoney(router.msrp)}</div>
                       ) : null}
-                      <div className="price">
-                        {unavailable ? "Primary only" : formatMoney(price ?? 0)}
-                      </div>
-                      {router.tier === "paid" && price === 0 ? (
-                        <div className="price-note">
-                          No charge on {scenario === "Primary" ? "Primary Internet" : "Backup / Failover"}
-                        </div>
+                      <div className="price">{formatMoney(quote.unitPrice)}</div>
+                      {primaryFallback ? (
+                        <div className="price-note">Primary price shown — no backup price on file.</div>
                       ) : null}
                     </div>
-                    <button
-                      className="primary"
-                      type="button"
-                      disabled={unavailable}
-                      onClick={() => addRouter(router)}
-                    >
-                      {unavailable ? "Not offered for Backup" : "Add to order"}
+                    <button className="primary" type="button" onClick={() => addRouter(router)}>
+                      Add to order
                     </button>
                   </article>
                 );
@@ -558,8 +527,8 @@ export function OrderApp() {
           <section className="card">
             <h2>3. Customer and shipping</h2>
             <p className="lede">
-              Company name is required. Customer email is required when the order includes paid
-              routers.
+              Company name is required. Customer email is required when the order includes
+              Backup/Nonstandard devices.
             </p>
             <div className="form-grid">
               <div className="field full">
@@ -583,7 +552,9 @@ export function OrderApp() {
               <div className="field">
                 <label htmlFor="customer-email">
                   Customer Contact Email{" "}
-                  <span className="optional">{hasPaid ? "(required for paid routers)" : "(optional)"}</span>
+                  <span className="optional">
+                    {hasPaid ? "(required for Backup/Nonstandard)" : "(optional)"}
+                  </span>
                 </label>
                 <input
                   id="customer-email"
@@ -709,7 +680,7 @@ export function OrderApp() {
 
         <aside className="card summary">
           <h2>Order summary</h2>
-          <p className="lede">Live hardware subtotal with Free and Paid tags.</p>
+          <p className="lede">Live hardware subtotal with Primary FWA and Backup/Nonstandard tags.</p>
           {error ? (
             <p className="error" id="order-error" role="alert">
               {error}
@@ -727,14 +698,11 @@ export function OrderApp() {
                 <div className="summary-item" key={router.id}>
                   <div>
                     <strong>{router.displayName}</strong>{" "}
-                    <span className={`tag ${router.tier}`}>
-                      {router.tier === "free" ? "Free" : "Paid"}
-                    </span>
+                    <span className={`tag ${router.tier}`}>{catalogLabel(router.tier)}</span>
                   </div>
                   <div className="meta">
-                    {unitPrice === null
-                      ? "Not offered for Backup / Failover"
-                      : `${formatMoney(unitPrice)} each`}
+                    {formatMoney(unitPrice)} each
+                    {router.tier === "paid" && router.backupPrice === null ? " · Primary price" : ""}
                   </div>
                   <div className="qty">
                     <button type="button" onClick={() => setQuantity(router.id, line.quantity - 1)}>
@@ -752,6 +720,7 @@ export function OrderApp() {
               ))
             )}
           </div>
+          {hasPaid ? <p className="hint">{PRICING_NOTE}</p> : null}
           {recommendRouter ? (
             <p className="hint">Recommendation requested.</p>
           ) : null}

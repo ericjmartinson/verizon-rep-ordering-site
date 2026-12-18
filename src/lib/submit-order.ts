@@ -123,7 +123,7 @@ export async function submitOrder(body: unknown): Promise<PublicOrderConfirmatio
     shippingCost: priced.shippingCost,
     orderTotal: priced.hardwareSubtotal + priced.shippingCost,
     notes: input.notes,
-    pricingScenario: input.pricingScenario,
+    pricingScenario: priced.pricingScenario,
   };
 
   const stored = await insertOrder({

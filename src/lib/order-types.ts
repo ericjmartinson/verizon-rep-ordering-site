@@ -10,7 +10,6 @@ export type OrderItemInput = {
 
 export type OrderSubmitInput = {
   idempotencyKey: string;
-  pricingScenario: PricingScenario;
   recommendRouter: boolean;
   items: OrderItemInput[];
   agentSelection: string;
