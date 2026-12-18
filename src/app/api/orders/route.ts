@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { submitOrder, assertRateLimit } from "@/lib/submit-order";
+import { RateLimitError, assertSubmissionRateLimit } from "@/lib/db";
+import { submitOrder } from "@/lib/submit-order";
 import { OrderValidationError } from "@/lib/validate-order";
 
 export const runtime = "nodejs";
@@ -13,7 +14,7 @@ function clientIp(request: Request): string {
 
 export async function POST(request: Request) {
   try {
-    assertRateLimit(clientIp(request));
+    await assertSubmissionRateLimit(clientIp(request));
     const body = await request.json();
     const confirmation = await submitOrder(body);
     return NextResponse.json(confirmation, {
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
     if (error instanceof SyntaxError) {
       return NextResponse.json({ error: "Order payload must be JSON." }, { status: 400 });
     }
-    const status = (error as { status?: number }).status;
+    const status = error instanceof RateLimitError ? error.status : (error as { status?: number }).status;
     if (status === 429) {
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Too many requests." },

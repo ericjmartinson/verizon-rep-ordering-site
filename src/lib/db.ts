@@ -56,6 +56,12 @@ async function getSqlite(): Promise<SqliteDb> {
       payload_json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at DESC);
+    CREATE TABLE IF NOT EXISTS submission_hits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ip TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS submission_hits_ip_created_idx ON submission_hits (ip, created_at);
   `);
   cache.sqliteDb = db;
   return db;
@@ -164,14 +170,73 @@ export async function findOrderByRequestId(
   return row ? rowToOrder(row) : null;
 }
 
+export type InsertOrderResult = {
+  order: StoredOrder;
+  created: boolean;
+};
+
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMIT = 12;
+
+export class RateLimitError extends Error {
+  status = 429;
+  constructor() {
+    super("Too many order requests. Please wait a few minutes and try again.");
+  }
+}
+
+export async function assertSubmissionRateLimit(ip: string): Promise<void> {
+  const key = (ip || "unknown").trim().slice(0, 128) || "unknown";
+  const now = Date.now();
+  const since = now - RATE_WINDOW_MS;
+
+  if (usingPostgres()) {
+    const client = await getPool().connect();
+    let limited = false;
+    try {
+      await client.query("BEGIN");
+      await client.query(`DELETE FROM submission_hits WHERE created_at < $1`, [new Date(since)]);
+      const count = await client.query(
+        `SELECT COUNT(*)::int AS count FROM submission_hits WHERE ip = $1 AND created_at >= $2`,
+        [key, new Date(since)],
+      );
+      if (Number(count.rows[0]?.count ?? 0) >= RATE_LIMIT) {
+        limited = true;
+      } else {
+        await client.query(`INSERT INTO submission_hits (ip, created_at) VALUES ($1, NOW())`, [key]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (limited) throw new RateLimitError();
+    return;
+  }
+
+  const db = await getSqlite();
+  const limited = db.transaction(() => {
+    db.prepare(`DELETE FROM submission_hits WHERE created_at < ?`).run(since);
+    const row = db
+      .prepare(`SELECT COUNT(*) AS count FROM submission_hits WHERE ip = ? AND created_at >= ?`)
+      .get(key, since) as { count: number };
+    if (Number(row.count) >= RATE_LIMIT) return true;
+    db.prepare(`INSERT INTO submission_hits (ip, created_at) VALUES (?, ?)`).run(key, now);
+    return false;
+  })();
+  if (limited) throw new RateLimitError();
+}
+
 export async function insertOrder(input: {
   idempotencyKey: string;
   orderKind: string;
   webhookStatus: WebhookStatus;
   payload: Record<string, unknown>;
-}): Promise<StoredOrder> {
+}): Promise<InsertOrderResult> {
   const existing = await findOrderByIdempotencyKey(input.idempotencyKey);
-  if (existing) return existing;
+  if (existing) return { order: existing, created: false };
 
   if (usingPostgres()) {
     const client = await getPool().connect();
@@ -184,7 +249,7 @@ export async function insertOrder(input: {
       );
       if (dup.rows[0]) {
         await client.query("COMMIT");
-        return rowToOrder(dup.rows[0]);
+        return { order: rowToOrder(dup.rows[0]), created: false };
       }
       const counter = await client.query(
         `UPDATE order_counters SET value = value + 1 WHERE name = 'request' RETURNING value`,
@@ -207,18 +272,21 @@ export async function insertOrder(input: {
       );
       await client.query("COMMIT");
       return {
-        requestId,
-        idempotencyKey: input.idempotencyKey,
-        createdAt,
-        orderKind: input.orderKind,
-        webhookStatus: input.webhookStatus,
-        webhookError: null,
-        payload,
+        order: {
+          requestId,
+          idempotencyKey: input.idempotencyKey,
+          createdAt,
+          orderKind: input.orderKind,
+          webhookStatus: input.webhookStatus,
+          webhookError: null,
+          payload,
+        },
+        created: true,
       };
     } catch (error) {
       await client.query("ROLLBACK");
       const raced = await findOrderByIdempotencyKey(input.idempotencyKey);
-      if (raced) return raced;
+      if (raced) return { order: raced, created: false };
       throw error;
     } finally {
       client.release();
@@ -243,7 +311,7 @@ export async function insertOrder(input: {
           payload_json: string;
         }
       | undefined;
-    if (dup) return rowToOrder(dup);
+    if (dup) return { order: rowToOrder(dup), created: false as const };
 
     db.prepare(`UPDATE order_counters SET value = value + 1 WHERE name = 'request'`).run();
     const counter = db
@@ -264,14 +332,17 @@ export async function insertOrder(input: {
       JSON.stringify(payload),
     );
     return {
-      requestId,
-      idempotencyKey: input.idempotencyKey,
-      createdAt,
-      orderKind: input.orderKind,
-      webhookStatus: input.webhookStatus,
-      webhookError: null,
-      payload,
-    } satisfies StoredOrder;
+      order: {
+        requestId,
+        idempotencyKey: input.idempotencyKey,
+        createdAt,
+        orderKind: input.orderKind,
+        webhookStatus: input.webhookStatus,
+        webhookError: null,
+        payload,
+      },
+      created: true as const,
+    };
   })();
   return created;
 }

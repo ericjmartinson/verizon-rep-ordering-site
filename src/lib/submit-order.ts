@@ -5,25 +5,32 @@ import {
   updateWebhookStatus,
   type StoredOrder,
 } from "./db";
-import type { PublicOrderConfirmation } from "./order-types";
+import type { DuplicateOrderResponse, PublicOrderConfirmation } from "./order-types";
 import { parseOrderInput, priceOrder } from "./validate-order";
 
 const NEXT_STEPS =
   "Your order request has been sent to twenty7 Tech. Your agent will confirm the order and send you the device details.";
 
-const hits = new Map<string, number[]>();
+const DEFAULT_WEBHOOK_URL =
+  "https://script.google.com/macros/s/AKfycbxDflvdoGuPM5zXBEqn_c7m9L3IHGul5slr2AsB2OD6npyvXk15Ksud8bt8ddWRlds/exec";
 
-export function assertRateLimit(ip: string): void {
-  const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
-  const recent = (hits.get(ip) ?? []).filter((stamp) => now - stamp < windowMs);
-  if (recent.length >= 12) {
-    const error = new Error("Too many order requests. Please wait a few minutes and try again.");
-    (error as Error & { status: number }).status = 429;
-    throw error;
-  }
-  recent.push(now);
-  hits.set(ip, recent);
+function webhookUrl(): string {
+  return process.env.AGENT_PORTAL_WEBHOOK_URL?.trim() || DEFAULT_WEBHOOK_URL;
+}
+
+function duplicateResponse(requestId: string): DuplicateOrderResponse {
+  return { requestId, status: "received", duplicate: true };
+}
+
+function redact(message: string, secret: string): string {
+  const cleaned = secret ? message.split(secret).join("[redacted]") : message;
+  return cleaned.slice(0, 240);
+}
+
+function allowedRedirect(next: URL, original: URL): boolean {
+  if (next.protocol !== "https:" && next.protocol !== "http:") return false;
+  if (next.hostname === original.hostname) return true;
+  return next.hostname === "script.google.com" || next.hostname === "script.googleusercontent.com";
 }
 
 function publicConfirmation(order: StoredOrder): PublicOrderConfirmation {
@@ -49,57 +56,84 @@ function publicConfirmation(order: StoredOrder): PublicOrderConfirmation {
 }
 
 async function postWebhook(payload: Record<string, unknown>): Promise<{
-  status: "not_configured" | "sent" | "failed";
+  status: "sent" | "failed";
   error: string | null;
 }> {
-  const url = process.env.AGENT_PORTAL_WEBHOOK_URL?.trim() ?? "";
-  if (!url) return { status: "not_configured", error: null };
-
+  const secret = process.env.AGENT_PORTAL_WEBHOOK_SECRET?.trim() ?? "";
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(webhookUrl());
   } catch {
     return { status: "failed", error: "Webhook URL is invalid." };
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     return { status: "failed", error: "Webhook URL must be http or https." };
   }
+  if (secret) parsed.searchParams.set("secret", secret);
 
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  };
-  const secret = process.env.AGENT_PORTAL_WEBHOOK_SECRET?.trim() ?? "";
+  const headers: Record<string, string> = { "content-type": "application/json" };
   if (secret) headers["X-Portal-Secret"] = secret;
+  const outbound = secret ? { ...payload, secret } : payload;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(parsed.toString(), {
+    let response = await fetch(parsed.toString(), {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(outbound),
+      redirect: "manual",
       signal: controller.signal,
     });
+    for (let hop = 0; hop < 3 && response.status >= 300 && response.status < 400; hop += 1) {
+      const location = response.headers.get("location");
+      if (!location) break;
+      const next = new URL(location, parsed);
+      if (!allowedRedirect(next, parsed)) {
+        return { status: "failed", error: "Webhook redirect was not followed." };
+      }
+      response = await fetch(next, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    }
+    const text = await response.text();
     if (!response.ok) {
       return { status: "failed", error: `Webhook returned HTTP ${response.status}.` };
+    }
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(text);
+    } catch {
+      return { status: "failed", error: "Webhook response was not JSON." };
+    }
+    if (!parsedJson || typeof parsedJson !== "object") {
+      return { status: "failed", error: "Webhook response was not JSON." };
+    }
+    const record = parsedJson as { ok?: unknown; error?: unknown };
+    if (record.ok === false) {
+      const message = typeof record.error === "string" ? record.error : "Webhook rejected the order.";
+      return { status: "failed", error: redact(message, secret) };
     }
     return { status: "sent", error: null };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Webhook request failed.";
-    return { status: "failed", error: message.slice(0, 240) };
+    return { status: "failed", error: redact(message, secret) };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function submitOrder(body: unknown): Promise<PublicOrderConfirmation> {
+export async function submitOrder(
+  body: unknown,
+): Promise<PublicOrderConfirmation | DuplicateOrderResponse> {
   const input = parseOrderInput(body);
   const existing = await findOrderByIdempotencyKey(input.idempotencyKey);
-  if (existing) return publicConfirmation(existing);
+  if (existing) return duplicateResponse(existing.requestId);
 
   const priced = priceOrder(input);
   const assignedAgent = resolveAssignedAgent(input.agentSelection, input.agentOtherName);
-  const webhookConfigured = Boolean(process.env.AGENT_PORTAL_WEBHOOK_URL?.trim());
 
   const payload: Record<string, unknown> = {
     orderKind: priced.orderKind,
@@ -126,17 +160,15 @@ export async function submitOrder(body: unknown): Promise<PublicOrderConfirmatio
     pricingScenario: priced.pricingScenario,
   };
 
-  const stored = await insertOrder({
+  const inserted = await insertOrder({
     idempotencyKey: input.idempotencyKey,
     orderKind: priced.orderKind,
-    webhookStatus: webhookConfigured ? "failed" : "not_configured",
+    webhookStatus: "failed",
     payload,
   });
+  if (!inserted.created) return duplicateResponse(inserted.order.requestId);
 
-  if (stored.webhookStatus === "sent" || stored.webhookStatus === "not_configured") {
-    return publicConfirmation(stored);
-  }
-
+  const stored = inserted.order;
   const webhookPayload = {
     ...stored.payload,
     requestId: stored.requestId,
@@ -144,7 +176,16 @@ export async function submitOrder(body: unknown): Promise<PublicOrderConfirmatio
   };
   const webhook = await postWebhook(webhookPayload);
   const updatedPayload = { ...webhookPayload, webhookStatus: webhook.status };
-  await updateWebhookStatus(stored.requestId, webhook.status, webhook.error, updatedPayload);
+  try {
+    await updateWebhookStatus(stored.requestId, webhook.status, webhook.error, updatedPayload);
+  } catch (error) {
+    console.error(
+      "webhook status save failed",
+      stored.requestId,
+      error instanceof Error ? error.message : "unknown",
+    );
+  }
+  console.info(`webhook ${stored.requestId} ${webhook.status}`);
 
   return publicConfirmation({
     ...stored,

@@ -23,12 +23,12 @@ When `DATABASE_URL` is set, the same app stores orders in Postgres instead. That
 
 | Name | Required | Purpose |
 |---|---|---|
-| `AGENT_PORTAL_WEBHOOK_URL` | No | If set, each submitted order is POSTed as JSON to the twenty7 Tech agent portal. |
-| `AGENT_PORTAL_WEBHOOK_SECRET` | No | If set, the webhook request includes header `X-Portal-Secret`. |
+| `AGENT_PORTAL_WEBHOOK_URL` | No | Overrides the default Apps Script endpoint. |
+| `AGENT_PORTAL_WEBHOOK_SECRET` | No | Shared with the Apps Script property `PORTAL_WEBHOOK_SECRET`. Sent as `X-Portal-Secret`, as JSON field `secret`, and as `?secret=`. |
 | `DATABASE_URL` | Published hosting | Postgres connection string supplied by the host. |
 | `SQLITE_PATH` | No | Override the local SQLite file path. |
 
-If `AGENT_PORTAL_WEBHOOK_URL` is unset, the order still saves and webhook status is `not_configured`.
+When `AGENT_PORTAL_WEBHOOK_URL` is unset, orders are posted to the default twenty7 Tech Apps Script endpoint. The order still saves, and the customer still gets a confirmation, if delivery fails. Delivery status is stored on the order as `sent` or `failed`. A repeated submit with the same idempotency key returns only the request ID.
 
 Agent email addresses are mapped only on the server and included in the webhook payload. They are never shown in the public UI.
 
@@ -114,11 +114,12 @@ function doPost(e) {
     const expected = PropertiesService.getScriptProperties().getProperty('PORTAL_WEBHOOK_SECRET') || '';
     const provided = (e && e.parameter && e.parameter.secret) || '';
     const headerSecret = readHeaderSecret_(e);
-    if (expected && headerSecret !== expected && provided !== expected) {
+    const payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const bodySecret = payload && payload.secret ? String(payload.secret) : '';
+    if (expected && headerSecret !== expected && provided !== expected && bodySecret !== expected) {
       return json_({ ok: false, error: 'unauthorized' });
     }
-
-    const payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    delete payload.secret;
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const queue = getOrCreateSheet_(ss, 'Rep Order Requests');
     const row = requestRow_(payload);
@@ -217,7 +218,7 @@ Google Apps Script web apps often cannot read custom request headers. If `X-Port
 
 `https://script.google.com/macros/s/DEPLOYMENT_ID/exec?secret=YOUR_SECRET`
 
-The ordering site sends `X-Portal-Secret` whenever `AGENT_PORTAL_WEBHOOK_SECRET` is set.
+The ordering site sends the secret as `X-Portal-Secret`, as JSON field `secret`, and as the `secret` query parameter whenever `AGENT_PORTAL_WEBHOOK_SECRET` is set. The snippet above removes `secret` from the payload before writing the sheet.
 
 ## Production build
 

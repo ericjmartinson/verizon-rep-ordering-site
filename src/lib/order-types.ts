@@ -73,3 +73,9 @@ export type PublicOrderConfirmation = {
   notes: string;
   nextSteps: string;
 };
+
+export type DuplicateOrderResponse = {
+  requestId: string;
+  status: "received";
+  duplicate: true;
+};

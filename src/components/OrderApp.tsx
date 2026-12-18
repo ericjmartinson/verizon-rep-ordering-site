@@ -13,7 +13,11 @@ import {
   quotedPrice,
   type CatalogRouter,
 } from "@/lib/catalog";
-import type { PublicOrderConfirmation, ShippingOption } from "@/lib/order-types";
+import type {
+  DuplicateOrderResponse,
+  PublicOrderConfirmation,
+  ShippingOption,
+} from "@/lib/order-types";
 
 type CartLine = { id: string; quantity: number };
 type TierFilter = "free" | "paid";
@@ -69,7 +73,9 @@ export function OrderApp() {
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [confirmation, setConfirmation] = useState<PublicOrderConfirmation | null>(null);
+  const [confirmation, setConfirmation] = useState<
+    PublicOrderConfirmation | DuplicateOrderResponse | null
+  >(null);
 
   const visibleRouters = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -249,7 +255,9 @@ export function OrderApp() {
           notes: form.notes,
         }),
       });
-      const data = (await response.json()) as PublicOrderConfirmation & { error?: string };
+      const data = (await response.json()) as (PublicOrderConfirmation | DuplicateOrderResponse) & {
+        error?: string;
+      };
       if (!response.ok) {
         throw new Error(data.error || "The order could not be submitted.");
       }
@@ -260,6 +268,28 @@ export function OrderApp() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (confirmation && "duplicate" in confirmation) {
+    return (
+      <main className="page">
+        <header className="hero">
+          <p className="eyebrow">Verizon reps · Order request</p>
+          <h1>twenty7 Tech</h1>
+          <p>This order was already submitted. Keep this reference ID for follow-up.</p>
+        </header>
+        <section className="card confirm" style={{ marginTop: 18 }}>
+          <p className="eyebrow" style={{ color: "#8a6a1f" }}>
+            Already received
+          </p>
+          <h2>Order confirmation</h2>
+          <p className="ref">{confirmation.requestId}</p>
+          <button className="primary" type="button" onClick={resetOrder}>
+            Place another order
+          </button>
+        </section>
+      </main>
+    );
   }
 
   if (confirmation) {
