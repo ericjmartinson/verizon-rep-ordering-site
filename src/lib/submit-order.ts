@@ -28,9 +28,14 @@ function redact(message: string, secret: string): string {
 }
 
 function allowedRedirect(next: URL, original: URL): boolean {
-  if (next.protocol !== "https:" && next.protocol !== "http:") return false;
+  const localHttp =
+    next.protocol === "http:" && (next.hostname === "127.0.0.1" || next.hostname === "localhost");
+  if (next.protocol !== "https:" && !localHttp) return false;
   if (next.hostname === original.hostname) return true;
-  return next.hostname === "script.google.com" || next.hostname === "script.googleusercontent.com";
+  if (next.hostname === "script.google.com" || next.hostname === "script.googleusercontent.com") {
+    return true;
+  }
+  return next.hostname.endsWith(".googleusercontent.com");
 }
 
 function publicConfirmation(order: StoredOrder): PublicOrderConfirmation {
@@ -83,20 +88,29 @@ async function postWebhook(payload: Record<string, unknown>): Promise<{
       headers,
       body: JSON.stringify(outbound),
       redirect: "manual",
+      cache: "no-store",
       signal: controller.signal,
     });
-    for (let hop = 0; hop < 3 && response.status >= 300 && response.status < 400; hop += 1) {
+    for (let hop = 0; hop < 5 && response.status >= 300 && response.status < 400; hop += 1) {
       const location = response.headers.get("location");
-      if (!location) break;
+      if (!location) {
+        return { status: "failed", error: "Webhook redirect was not followed." };
+      }
       const next = new URL(location, parsed);
       if (!allowedRedirect(next, parsed)) {
         return { status: "failed", error: "Webhook redirect was not followed." };
       }
+      const cookie = response.headers.get("set-cookie");
       response = await fetch(next, {
         method: "GET",
+        headers: cookie ? { cookie } : undefined,
         redirect: "manual",
+        cache: "no-store",
         signal: controller.signal,
       });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      return { status: "failed", error: "Webhook redirect was not followed." };
     }
     const text = await response.text();
     if (!response.ok) {

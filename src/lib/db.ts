@@ -367,6 +367,47 @@ export async function updateWebhookStatus(
     .run(status, error, JSON.stringify(payload), requestId);
 }
 
+export type LatestWebhookDiagnostic = {
+  requestId: string;
+  webhookStatus: "sent" | "failed";
+  webhookError: string | null;
+};
+
+function publicWebhookError(error: string | null): string | null {
+  if (!error) return null;
+  if (/https?:\/\//i.test(error) || /[?&]secret=/i.test(error)) {
+    return "Webhook delivery failed.";
+  }
+  return error.slice(0, 240);
+}
+
+export async function findLatestWebhookDiagnostic(): Promise<LatestWebhookDiagnostic | null> {
+  const row = usingPostgres()
+    ? (
+        await getPool().query(
+          `SELECT request_id, webhook_status, webhook_error
+           FROM orders ORDER BY created_at DESC, id DESC LIMIT 1`,
+        )
+      ).rows[0]
+    : (await getSqlite())
+        .prepare(
+          `SELECT request_id, webhook_status, webhook_error
+           FROM orders ORDER BY created_at DESC, id DESC LIMIT 1`,
+        )
+        .get();
+  if (!row) return null;
+  const record = row as {
+    request_id: string;
+    webhook_status: string;
+    webhook_error: string | null;
+  };
+  return {
+    requestId: record.request_id,
+    webhookStatus: record.webhook_status === "sent" ? "sent" : "failed",
+    webhookError: publicWebhookError(record.webhook_error),
+  };
+}
+
 export async function countOrders(): Promise<number> {
   if (usingPostgres()) {
     const result = await getPool().query(`SELECT COUNT(*)::int AS count FROM orders`);
